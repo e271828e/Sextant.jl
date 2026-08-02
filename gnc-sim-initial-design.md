@@ -13,9 +13,10 @@ Deferred to the axis that owns them, not blocking decomposition.
 - **Verification and traceability** (Axis 6): does the framework link runs
   to requirements, and emit test evidence? Determines whether provenance
   records need a requirements field.
-- **Integrator selection and stiffness on the RT path** (Axis 3): the
-  fixed-step reference configuration must survive stiff couplings — the
-  "Kraken" lesson from Q3d.
+- **Integrator selection and stiffness on the RT path** (Axis 3): stiff
+  couplings under a mandatory fixed step are where fixed-step simulators
+  blow up, so integrator and step selection for the reference configuration
+  is a real design question, not an afterthought.
 - **Should the scheduler know about clocks?** (Axis 3): if a 100 ppm-fast
   oscillator makes a task fire 100.01 times per true second, two avionics
   boxes drift apart and their tasks slide relative to one another — the
@@ -70,8 +71,12 @@ Deferred to the axis that owns them, not blocking decomposition.
     the real-time path. (Rejected: per-component local integration —
     accuracy suffers at coupling boundaries.)
   - **Q3b: Is wiring static?** **Yes** — declared once at construction so
-    the schedule is compiled, type-stable, and allocation-free. Refined
-    below to *statically declared, dynamically activated*.
+    the schedule is compiled, type-stable, and allocation-free. Events
+    change state and parameters, never structure (see the staging
+    resolution in Q3c).
+  - *Hierarchical composition:* users think of a vehicle as a tree of
+    subassemblies, so composite components must be expressible — but the
+    compiled schedule is flat.
 
 - **Q3c: Do the two case studies cover a staged ballistic vehicle?** Not
   quite — ~80%. The pair covers the atmospheric-flight stack and the
@@ -89,63 +94,35 @@ Deferred to the axis that owns them, not blocking decomposition.
     *supports* the global-integrator choice (variable step + tight event
     detection) rather than contradicting it.
   - *Core gap — staging:* separation is a discontinuous change in model
-    **structure**, not just state. **Resolution: static topology is defined
-    as "statically declared, dynamically activated."** The compiled graph
-    contains every body and component that may ever exist; events toggle
-    activation flags and hand off state, never allocating or rewiring.
-    Preserves fixed state layout, compiled schedule, and the allocation-free
-    hot path. Generalizes to store release, deployable appendages, and
+    **structure**, not just state. **Resolution: the composite-component
+    idiom.** A staged vehicle is one composite component that statically
+    owns the state for every configuration it may pass through (stack,
+    separated stages); its own discrete update performs the separation
+    handoff internally — a component mutating its own state, the one thing
+    components unambiguously may do. Static topology survives untouched:
+    state layout and wiring are fixed, and what changes at separation is
+    state, not structure. No framework event protocol, no cross-component
+    choreography. Generalizes to store release, deployable appendages, and
     lander descent stages.
+  - *Deliberately NOT a core concept — activation and propagation modes.*
+    Considered and rejected: framework-level per-body fidelity modes
+    (`full` / `reduced` / `frozen` / `inactive`) with scheduler support.
+    Every mode is already expressible in the formalism: a body "on rails"
+    is an ordinary discrete component publishing analytically propagated
+    state; a frozen or detached body is a zeroed derivative or a hold on an
+    internal mode flag, which is ordinary discrete state. Framework
+    machinery would cost a branch in every compiled-schedule entry *plus*
+    every other mechanism (ports, logging, inspector, checkpointing) having
+    to answer "and what if it's inactive?" — in exchange for a performance
+    promise that rarely matters; the genuinely large case (a constellation)
+    is answered by providers, not modes. Accepted loss: mode-transition
+    soundness ("a documented, conservative contract with characterized
+    error") demotes from enforced mechanism to a modeling guideline in
+    domain-library documentation.
   - **Decision:** adopt a **staged ascent (sounding rocket / launch vehicle)
     as a paper probe** — never implemented, but every core design decision
     is checked against it. Its job is to catch cases where the two anchors
     happen to share an assumption that a third case violates.
-
-- **Q3d: Lessons from Kerbal Space Program's engine?** KSP 1 (Unity/PhysX)
-  uses patched conics for orbits, a "rails vs physics" split (distant
-  vessels propagate analytically; nearby ones unpack into PhysX rigid-body
-  assemblies at fixed 50 Hz), vessels as trees of parts joined by breakable
-  physics joints, a floating origin ("Krakensbane") to survive single-
-  precision at large coordinates, and `PartModule` entity-component
-  extensibility over a shared blackboard. Transferable:
-  - **Multi-mode propagation generalizes the activation flag.** The
-    rails/physics split is the same mechanism as Q3c's activation, one level
-    up: each body is in a **propagation mode** — `full` (integrated in the
-    global state), `reduced` (analytic or large-step), `frozen`, or
-    `inactive`. Spent boosters, coasting midcourse objects, and secondary
-    vehicles need not be integrated at full rate. *Caveat:* KSP's transitions
-    are unsound (state discarded, Kepler/PhysX mismatch). Here every mode
-    transition must be a documented, conservative contract with characterized
-    error.
-  - **Fixed physics step decoupled from render/input rate** (accumulator +
-    interpolated display) — adopt wholesale for the pilot-in-the-loop FBW
-    case. GUI and joystick polling must not dictate the integration step.
-  - **Time warp refines the pluggable clock**: the pacing controller exposes
-    a *rate multiplier*, not a binary paced/unpaced switch; high rates may
-    demote bodies to cheaper propagation modes.
-  - **Precision hygiene**: Float64 dissolves KSP's specific problem, but the
-    lesson survives — every state carries an explicit **origin and frame**,
-    and quantities may be expressed in local/relative frames (critical for
-    lever arms and relative navigation in the INS case). Corollary: the core
-    should be **generic over the scalar type**, which also buys AD-through-
-    the-sim and Float32 comparison runs against embedded arithmetic.
-  - **Checkpoint/restore**: snapshot full sim state and resume, to reproduce
-    a failure without rerunning the whole scenario. Nearly free given static
-    topology — a copy of the continuous state vector plus discrete state.
-  - **Hierarchical composition**: users think of a vehicle as a tree of
-    subassemblies, so composite components should be expressible even though
-    the compiled schedule is flat.
-
-  Rejected: patched conics in the core (a gameplay trade; useful only inside
-  guidance algorithms as an initial guess — a domain-library concern);
-  game-grade penalty joints for structural flex (wrong mechanism, but flexible
-  -body dynamics — bending modes vs control bandwidth — must not be
-  precluded later); single precision; symplectic Euler as the only
-  integrator; `PartModule`'s shared mutable blackboard (antithesis of the
-  explicit port graph). Cautionary note: stiff couplings + fixed timestep +
-  large coordinates is where interactive simulators explode ("the Kraken"),
-  and the real-time path is fixed-step by necessity — integrator and step
-  selection under stiffness is a real concern for that axis.
 
 - **Q4: The boundary to the code under test.** The framework must support
   **prototyping a GNC unit in native Julia, then swapping in an equivalent
@@ -271,8 +248,8 @@ Deferred to the axis that owns them, not blocking decomposition.
      atmosphere, magnetic field, star catalogs — functions of time and
      position, not stateful wired components. A provider may be backed by an
      analytic model, a tabulated file, or an interpolatable history buffer
-     recorded from a simulated body. That last option is the propagation-mode
-     idea (Q3d) reappearing: 31 GPS satellites need not be integrated bodies.
+     recorded from a simulated body. 31 GPS satellites need not be
+     integrated bodies — an ephemeris provider replaces them entirely.
   3. **Ports may carry bounded collections with validity counts.** Satellite
      visibility varies, so the receiver consumes a variable-length
      measurement set; wiring N fixed ports fights static topology. Resolution
@@ -327,6 +304,14 @@ Deferred to the axis that owns them, not blocking decomposition.
     ugly before they are informative (mitigate with
     `Base.Experimental.register_error_hint`); specialization grows with
     distinct combinations — comfortable at hundreds, felt at thousands.
+  - **The core is generic over the scalar type.** Costs nothing given the
+    typed-quantity design (the scalar is already a type parameter) and buys
+    AD-through-the-sim (ForwardDiff duals) and Float32 comparison runs
+    against embedded arithmetic.
+  - **Every state carries an explicit origin and frame**, and quantities may
+    be expressed in local/relative frames — critical where small differences
+    of large numbers arise (lever arms, relative navigation in the INS
+    case).
   - **Effort: ~500–1000 lines including tests.** Fully separable axis — no
     dependency on scheduler, FSW boundary, or integrator — so ergonomics can
     be judged in isolation before anything commits to it. Also the most
@@ -366,7 +351,11 @@ Deferred to the axis that owns them, not blocking decomposition.
     impossible afterwards; (ii) **dispersions are first-class in the config
     schema** (a parameter declared normal with a given sigma) rather than
     generated externally, so the campaign definition is itself archivable
-    and the sampling reproducible.
+    and the sampling reproducible; (iii) **checkpoint/restore** — snapshot
+    full sim state and resume, to reproduce a failure without rerunning the
+    whole scenario. Nearly free given static topology (fixed layout: a copy
+    of the continuous state vector plus discrete state); the code-under-test
+    caveat is handled by the `get_state`/`set_state` entry points in Q4.
   - **Concrete trap, independent of this decision:** Julia does not guarantee
     `rand` stream stability across minor releases. The framework must use a
     frozen RNG (StableRNGs.jl or a pinned in-framework generator), never
@@ -386,6 +375,11 @@ Deferred to the axis that owns them, not blocking decomposition.
   - **Network IO gets the same treatment**, with the accepted limitation
     that recording a *peer's* messages and replaying them as a stub
     validates the sim side, not the peer.
+  - **The integration step is decoupled from render and input rates**
+    (accumulator loop; display interpolates between sim states). The GUI and
+    joystick polling must never dictate the integration step. Corollary of
+    "the core does not own the clock", stated here because the
+    pilot-in-the-loop case is where it is most tempting to violate.
 
 - **Q9b: GUI — built-in or external?** **Both: a lightweight optional
   built-in GUI (CImGui.jl), with sophisticated GUIs as external IO
@@ -482,9 +476,8 @@ adopted because none is retrofittable.
    by input-trace recording (Q9).
 5. **Truth/belief separation is structural.** The code under test can only
    reach a belief view; truth access is a capability it does not have.
-6. **Static topology, dynamic activation.** Everything that may ever exist
-   is declared at construction; events change activation and propagation
-   mode, never structure.
+6. **Static topology.** Everything that may ever exist is declared at
+   construction; events change state and parameters, never structure.
 
 ### The axes
 
@@ -498,8 +491,9 @@ Start here.*
 ports (including bounded collections with validity counts), continuous state
 with derivative, discrete state with update and rate, parameters. Graph
 construction, topological ordering, algebraic loop detection, delay
-components, hierarchical composites, activation and propagation modes, the
-truth/belief capability split. *Depends on Axis 1.*
+components, hierarchical composites (including the composite-component
+idiom for staged/detachable assemblies), the truth/belief capability
+split. *Depends on Axis 1.*
 
 **Axis 3 — Time, Scheduling & Execution.** Harmonic rates, major/minor
 frames, schedule compilation to an allocation-free table walk. Global
@@ -512,8 +506,8 @@ the scheduler can compile.*
 **Axis 4 — Providers & Environment Services.** The second data-access mode:
 services queryable at arbitrary time and position rather than wired. Frame
 transformation registry, ephemerides, gravity, atmosphere, magnetic field,
-star catalogs. History buffers and interpolation; provider backing for
-reduced propagation modes. *Depends on Axis 1, loosely on Axis 3.*
+star catalogs. History buffers and interpolation (a provider may be backed
+by a recorded simulated body). *Depends on Axis 1, loosely on Axis 3.*
 
 **Axis 5 — The Code-Under-Test Boundary.** Unit spec (`init`, `step`,
 `get_state`, `set_state`), C ABI interop and struct layout discipline,
@@ -568,13 +562,13 @@ commits to it.
   *acausal*, where a component states equations and a symbolic compiler
   assigns causality globally.
 - **Static topology** — the wiring, component set, and state-vector layout
-  are fixed at construction time. Precisely: *statically declared,
-  dynamically activated* — everything that may ever exist is declared up
-  front, and events change activation, never structure.
-- **Propagation mode** — the fidelity/cost level at which a body is advanced:
-  `full` (integrated in the global state), `reduced` (analytic or
-  large-step), `frozen` (state held), `inactive`. Activation is the
-  degenerate case.
+  are fixed at construction time: everything that may ever exist is declared
+  up front, and events change state and parameters, never structure.
+- **Composite-component idiom** — the modeling pattern for staged or
+  detachable assemblies: one composite component statically owns the state
+  of every configuration it may pass through and switches dynamics
+  internally via its own discrete state. Framework-level activation flags
+  and propagation modes were considered and rejected (Q3c).
 - **Paper probe** — a scenario deliberately never implemented, used only to
   test design decisions against a case the anchor case studies don't cover.
   Current probe: staged ascent (sounding rocket / launch vehicle).
